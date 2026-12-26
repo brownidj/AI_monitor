@@ -15,6 +15,7 @@ import uvicorn
 
 from app.config import Settings
 from app.main import create_app
+from app.notifications import MacNotifier
 
 DESKTOP_PORT = 8781
 
@@ -95,6 +96,7 @@ def main():
     parser.add_argument("--import-dir", type=Path)
     parser.add_argument("--ready-file", type=Path, required=True)
     parser.add_argument("--parent-pid", type=int, required=True)
+    parser.add_argument("--capacity-dialogs", action="store_true")
     args = parser.parse_args()
     config = bootstrap(args.support, args.import_dir)
     try:
@@ -124,7 +126,7 @@ def main():
 
     server = DesktopServer(
         uvicorn.Config(
-            create_app(config),
+            create_app(config, notifier=MacNotifier(capacity_dialogs=args.capacity_dialogs)),
             host="127.0.0.1",
             port=port,
             log_level="warning",

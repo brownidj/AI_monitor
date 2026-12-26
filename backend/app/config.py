@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     central_licence_ids: list[str] = Field(
         default_factory=list, validation_alias="MONITOR_CENTRAL_LICENCE_IDS"
     )
+    jetbrains_settings_root: Path = Field(
+        default_factory=lambda: Path.home() / "Library/Application Support/JetBrains",
+        validation_alias="MONITOR_JETBRAINS_SETTINGS_ROOT",
+    )
 
     @field_validator("timezone")
     @classmethod

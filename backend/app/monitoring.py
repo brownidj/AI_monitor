@@ -167,7 +167,7 @@ class Monitor:
         """The web-server lifespan owns this task; reload/shutdown cancels and releases it."""
         while True:
             try:
-                if self.config.api_token.get_secret_value():
+                if self.config.api_token.get_secret_value() and self.store.preferences().enabled:
                     # Personal JetBrains rules are independent of an OpenAI key or cost sync.
                     await self.check_jetbrains()
                     await self.run_once(only_if_due=True)

@@ -55,6 +55,17 @@ def recommend(cards: list[dict], preferences: RecommendationPreferences, now: da
             reasons.append(f"The live Codex allowance reports {left:g}% remaining.")
             if left <= 10:
                 cautions.append("Codex capacity is low; a large task may reach its limit.")
+        elif identifier == "claude":
+            score = 90 if left > 10 else 30
+            route = "Claude with subscription sign-in"
+            connection = "Select Claude Code and sign in with the matching Claude subscription."
+            reasons.append(f"Your manual Claude observation records {left:g}% remaining.")
+            cautions.append(
+                "Confirm all relevant limits in Claude Settings → Usage before starting."
+            )
+            cautions.append(
+                "Extra usage can incur charges; subscription allowance is not API credit."
+            )
         elif identifier == "jetbrains" or identifier.startswith("jetbrains:"):
             score = 35 if (card.get("used_percent") or 0) >= 90 else 85
             score += 20 if card.get("preferred") else 0

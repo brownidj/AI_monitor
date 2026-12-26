@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,62 @@ SOURCE = re.compile(r"\(license, ID: ([A-Za-z0-9_-]+), valid through [^)]*\)")
 
 class CentralUsage(Model):
     snapshots: list[JetBrainsSnapshot]
+
+
+def journal_selection(path, original, previous, selected):
+    """Persist intent before every switch, without exposing a partial journal after a crash."""
+    descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w") as output:
+            json.dump(
+                {"version": 1, "original": original, "previous": previous, "selected": selected},
+                output,
+            )
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+async def recover_selection(path, run, stopped):
+    """Recover only selections attributable to our pending switch; preserve external choices."""
+    text = path.read_text().strip()
+    # Older releases recorded no temporary selection. Preserve the current choice rather
+    # than guessing who selected it; the new check will verify identities as usual.
+    if re.fullmatch(r"[A-Za-z0-9_-]+", text):
+        path.unlink()
+        return
+    try:
+        journal = json.loads(text)
+        if not isinstance(journal, dict) or journal.get("version") != 1:
+            raise ValueError
+        original, previous, selected = (
+            journal[key] for key in ("original", "previous", "selected")
+        )
+        if not all(
+            isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value)
+            for value in (original, previous, selected)
+        ):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise CollectorError("Central recovery journal is invalid. Check its contents.") from None
+    await stopped()
+    available, current = parse_sources(await run("access"))
+    if current != original and current in (previous, selected) and original in available:
+        await run("access", "license:" + original)
+        if parse_sources(await run("access"))[1] != original:
+            raise CollectorError(
+                "Central recovery could not restore the original licence; retrying."
+            )
+    # A different selection (or a removed original licence) belongs to the user. Start
+    # the next check from that choice, instead of blocking forever or overriding it.
+    path.unlink()
 
 
 def find_central(configured=None):
@@ -136,17 +193,14 @@ async def _collect_central(executable, licence_ids, runner=None, journal_path=No
             raise CollectorError("Central proxy is running or unknown. Quota collection is paused.")
 
     await stopped()
-    available, original = parse_sources(await run("access"))
     if journal_path is not None and journal_path.exists():
-        # A crash/power loss may interrupt finally. Never adopt that temporary source as
-        # the user's preference, or overwrite a selection made outside this collector.
-        restore_to = journal_path.read_text().strip()
-        if original != restore_to:
-            raise CollectorError(
-                "A Central check was interrupted. Restore the original licence with "
-                "central access license:" + restore_to + " before retrying."
-            )
-        journal_path.unlink()
+        recovery = asyncio.create_task(recover_selection(journal_path, run, stopped))
+        try:
+            await asyncio.shield(recovery)
+        except asyncio.CancelledError:
+            await recovery
+            raise
+    available, original = parse_sources(await run("access"))
     requested = list(dict.fromkeys(licence_ids))
     if not requested or not set(requested) <= available:
         raise CollectorError("A configured JetBrains licence is missing from Central access.")
@@ -161,9 +215,9 @@ async def _collect_central(executable, licence_ids, runner=None, journal_path=No
                 )
             if identity != selected:
                 # Mark before switching so an ambiguous failure still triggers restoration.
-                if journal_path is not None and not changed:
-                    journal_path.write_text(original)
-                    journal_path.chmod(0o600)
+                previous_selected = selected
+                if journal_path is not None:
+                    journal_selection(journal_path, original, selected, identity)
                 changed = True
                 selected = identity
                 await run("access", "license:" + identity)
@@ -180,9 +234,11 @@ async def _collect_central(executable, licence_ids, runner=None, journal_path=No
 
             async def restore():
                 current = parse_sources(await run("access"))[1]
-                if current == selected:
+                if current != original and current in (selected, previous_selected):
                     await run("access", "license:" + original)
                 elif current != original:
+                    if journal_path is not None:
+                        journal_path.unlink(missing_ok=True)
                     raise CollectorError(
                         "Central selection changed externally. Check its selected licence."
                     )

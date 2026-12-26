@@ -8,7 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from test_backend import HEADERS, settings
 
-from app.collectors.jetbrains_usage import CentralUsage, collect_central, parse_quota, parse_sources
+from app.collectors.jetbrains_usage import (
+    CentralUsage,
+    collect_central,
+    journal_selection,
+    parse_quota,
+    parse_sources,
+)
 from app.collectors.openai_costs import CollectorError
 from app.jetbrains import summarize
 from app.main import create_app
@@ -181,16 +187,181 @@ def test_refresh_persists_and_failed_refresh_preserves_timestamp(tmp_path):
         assert rows[0]["monthly_remaining"] == "5.19"
 
 
-def test_interrupted_selection_requires_original_before_retry(tmp_path):
+@pytest.mark.parametrize("current", ["A", "B"])
+def test_legacy_interrupted_selection_resumes_without_overriding_current_choice(tmp_path, current):
     journal = tmp_path / "selection"
     journal.write_text("B")
     cli = CLI()
-    with pytest.raises(CollectorError, match="interrupted"):
-        asyncio.run(collect_central(sys.executable, ["A", "B"], cli.run, journal))
-    assert cli.current == "A"
-    assert journal.read_text() == "B"
-    cli.current = "B"
+    cli.current = current
     result = asyncio.run(collect_central(sys.executable, ["A", "B"], cli.run, journal))
     assert len(result.snapshots) == 2
+    assert cli.current == current
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("current", ["A", "B"])
+def test_interrupted_switch_recovers_before_collecting(tmp_path, current):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "A", "B")
+    assert journal.stat().st_mode & 0o777 == 0o600
+    cli = CLI()
+    cli.current = current
+    result = asyncio.run(collect_central(sys.executable, ["A", "B"], cli.run, journal))
+    assert [s.licence_id for s in result.snapshots] == ["A", "B"]
+    assert cli.current == "A"
+    if current == "B":
+        assert cli.calls.index(("access", "license:A")) < cli.calls.index(("limit", "--json"))
+    assert not journal.exists()
+
+
+def test_interrupted_later_switch_restores_original_from_previous_selection(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "B", "C")
+    cli = CLI()
+    cli.current = "B"
+    asyncio.run(collect_central(sys.executable, ["A"], cli.run, journal))
+    assert cli.current == "A"
+    assert cli.calls.index(("access", "license:A")) < cli.calls.index(("limit", "--json"))
+    assert not journal.exists()
+
+
+def test_recovery_preserves_external_selection(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "A", "C")
+    cli = CLI()
+    cli.current = "B"
+    asyncio.run(collect_central(sys.executable, ["B"], cli.run, journal))
     assert cli.current == "B"
+    assert not any(len(call) == 2 and call[0] == "access" for call in cli.calls)
+    assert not journal.exists()
+
+
+def test_recovery_failure_keeps_journal_and_next_check_retries(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "A", "B")
+    cli = CLI()
+    cli.current = "B"
+
+    async def unavailable(*args):
+        if args == ("access", "license:A"):
+            raise CollectorError("offline")
+        return await cli.run(*args)
+
+    with pytest.raises(CollectorError, match="offline"):
+        asyncio.run(collect_central(sys.executable, ["A", "B"], unavailable, journal))
+    assert journal.exists()
+    assert ("limit", "--json") not in cli.calls
+    asyncio.run(collect_central(sys.executable, ["A", "B"], cli.run, journal))
+    assert cli.current == "A"
+    assert not journal.exists()
+
+
+def test_recovery_requires_confirmed_restoration(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "A", "B")
+    cli = CLI()
+    cli.current = "B"
+
+    async def ignored_switch(*args):
+        if args == ("access", "license:A"):
+            return "unchanged"
+        return await cli.run(*args)
+
+    with pytest.raises(CollectorError, match="recovery could not restore"):
+        asyncio.run(collect_central(sys.executable, ["A"], ignored_switch, journal))
+    assert journal.exists()
+    assert ("limit", "--json") not in cli.calls
+
+
+def test_running_proxy_defers_recovery_without_touching_journal(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "A", "A", "B")
+    before = journal.read_bytes()
+    cli = CLI(proxy=True)
+    with pytest.raises(CollectorError, match="proxy"):
+        asyncio.run(collect_central(sys.executable, ["A", "B"], cli.run, journal))
+    assert cli.calls == [("status",)]
+    assert journal.read_bytes() == before
+
+
+def test_removed_original_licence_preserves_current_choice(tmp_path):
+    journal = tmp_path / "selection"
+    journal_selection(journal, "removed", "A", "B")
+    cli = CLI()
+    cli.current = "B"
+    asyncio.run(collect_central(sys.executable, ["B"], cli.run, journal))
+    assert cli.current == "B"
+    assert not any(len(call) == 2 and call[0] == "access" for call in cli.calls)
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("contents", ['{"version": 2}', '{"version": 1}', "{", "[]"])
+def test_invalid_journal_never_switches_licence(tmp_path, contents):
+    journal = tmp_path / "selection"
+    journal.write_text(contents)
+    cli = CLI()
+    with pytest.raises(CollectorError, match="journal is invalid"):
+        asyncio.run(collect_central(sys.executable, ["B"], cli.run, journal))
+    assert journal.read_text() == contents
+    assert cli.calls == [("status",)]
+
+
+def test_cancelled_recovery_finishes_restoring_selection(tmp_path):
+    async def scenario():
+        journal = tmp_path / "selection"
+        journal_selection(journal, "A", "A", "B")
+        cli = CLI()
+        cli.current = "B"
+        switching, release = asyncio.Event(), asyncio.Event()
+
+        async def run(*args):
+            if args == ("access", "license:A"):
+                switching.set()
+                await release.wait()
+            return await cli.run(*args)
+
+        task = asyncio.create_task(collect_central(sys.executable, ["A"], run, journal))
+        await switching.wait()
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cli.current == "A"
+        assert not journal.exists()
+        assert ("limit", "--json") not in cli.calls
+
+    asyncio.run(scenario())
+
+
+def test_journal_tracks_each_pending_switch_before_command(tmp_path):
+    journal = tmp_path / "selection"
+    cli = CLI()
+    intents = []
+
+    async def run(*args):
+        if len(args) == 2 and args[0] == "access":
+            intents.append(json.loads(journal.read_text()))
+        return await cli.run(*args)
+
+    asyncio.run(collect_central(sys.executable, ["B", "A"], run, journal))
+    assert [(row["previous"], row["selected"]) for row in intents[:2]] == [("A", "B"), ("B", "A")]
+    assert all(row["original"] == "A" for row in intents)
+    assert cli.current == "A"
+    assert not journal.exists()
+
+
+def test_failed_later_switch_restores_previous_temporary_selection(tmp_path):
+    journal = tmp_path / "selection"
+    cli = CLI()
+
+    async def run(*args):
+        if args == ("access", "license:A") and cli.current == "B":
+            if not getattr(cli, "failed_once", False):
+                cli.failed_once = True
+                raise CollectorError("switch failed before changing licence")
+        return await cli.run(*args)
+
+    with pytest.raises(CollectorError, match="switch failed"):
+        asyncio.run(collect_central(sys.executable, ["B", "A"], run, journal))
+    assert cli.current == "A"
     assert not journal.exists()

@@ -7,7 +7,14 @@ from .monitoring_models import Alert
 class MacNotifier:
     """Submit notifications locally. OS acceptance does not prove the user saw an alert."""
 
+    def __init__(self, capacity_dialogs=False):
+        self.capacity_dialogs = capacity_dialogs
+
     async def submit(self, alert: Alert) -> tuple[str, str | None]:
+        if self.capacity_dialogs and alert.kind == "jetbrains_low_credits":
+            # The independent native agent presents grouped, OK-only capacity dialogs.
+            # Preserve the durable inbox event without also showing a duplicate banner.
+            return "inbox_only", None
         if sys.platform != "darwin":
             return "unsupported", "Desktop notifications currently require macOS."
         script = (

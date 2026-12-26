@@ -201,7 +201,7 @@ def test_no_topups_waits_past_staleness_until_exact_reset_time(tmp_path):
         assert summary["next_reset_at"] == reset
         assert len(events) == 1
         assert "No top-up planned" in events[0][1].message
-        assert events[0][1].severity == "info"
+        assert events[0][1].severity == "urgent"
         assert events[0][1].expires_at == reset
     assert alerts.evaluate_jetbrains(NOW, ZONE) == 1
     assert alerts.evaluate_jetbrains(reset - timedelta(seconds=1), ZONE) == 0

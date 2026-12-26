@@ -29,7 +29,7 @@ struct MainView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(model.connected ? (model.status.flag("automatic_checks_enabled") ? "Monitoring on this Mac" : "Monitoring paused") : "Connecting…", systemImage: model.connected ? "circle.fill" : "circle.dotted")
                         .foregroundStyle(model.fresh ? .green : .secondary)
-                    Text("Closing this window keeps monitoring running.").foregroundStyle(.secondary)
+                    Text("Monitoring continues when this app is closed.").foregroundStyle(.secondary)
                 }.font(.caption).padding()
             }.navigationSplitViewColumnWidth(min: 195, ideal: 215)
         } detail: {
@@ -73,12 +73,14 @@ struct MainView: View {
 
 struct Panel<Content: View>: View {
     var title: String
+    var spacing: CGFloat = 16
+    var contentPadding: CGFloat = 22
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: spacing) {
             Text(title).font(.headline)
             content
-        }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary))
     }
@@ -328,6 +330,11 @@ struct JetBrainsView: View {
                 ForEach(model.jetbrainsSummary["licences"] as? [Record] ?? [], id: \.licenceKey) { licence in
                     Panel(title: licence.text("licence_id")) {
                         let latest = licence["latest"] as? Record ?? [:]
+                        if !licence.object("credit_warning").isEmpty {
+                            DisclosureGroup("Details") {
+                                CreditWarningView(warning: licence.object("credit_warning"))
+                            }
+                        }
                         Text(licence.flag("preferred") ? "Monitor preferred licence" : "Monitored independently")
                         Text("Included: \(latest.text("monthly_remaining")) / \(latest.text("monthly_allocation")) · \(licence.text("data_status"))")
                         Text("Freshness: \(licence.text("freshness")) · \(latest.text("source") == "central_cli" ? "Central CLI" : "Manual observation")")
@@ -339,7 +346,7 @@ struct JetBrainsView: View {
                         }
                         Text("Monthly reset: \(licence.text("next_reset_at").isEmpty ? "Unknown" : dateText(licence.text("next_reset_at")))")
                         Text("Last observation: \(dateText(latest.text("observed_at")))")
-                        Text("PyCharm selected licence: unknown. This monitor cannot detect or change it.").font(.caption)
+                        IDEAssignmentsView(licenceID: licence.text("licence_id"), assignment: licence.object("ide_assignments"), usage: licence.object("ide_usage"))
                         Button("Prefer this licence in monitor") {
                             model.perform {
                                 _ = try await model.request("/v1/jetbrains/settings", method: "PUT", body: ["no_topups": noTopups, "preferred_licence_id": licence.text("licence_id")])
@@ -454,11 +461,11 @@ struct PreferencesView: View {
             VStack(alignment: .leading, spacing: 22) {
                 Panel(title: "Spending warnings") {
                     Form {
-                        Toggle("Collect costs automatically", isOn: $enabled)
+                        Toggle("Monitor allowances and collect costs automatically", isOn: $enabled)
                         TextField("Monthly budget", text: $budget, prompt: Text("Leave blank to disable threshold alerts"))
                         Picker("Budget's original currency", selection: $currency) { Text("US dollars").tag("USD"); Text("Australian dollars").tag("AUD") }
                         Stepper("Check every \(minutes) minutes", value: $minutes, in: 1...1440)
-                        Toggle("Show Mac desktop notifications", isOn: $notifications)
+                        Toggle("Show desktop notifications and low-credit dialogs", isOn: $notifications)
                     }
                     Text("Warnings at 50%, 80% and 95%. Spend and budget are shown in AU$ using a dated exchange rate. This app does not change your OpenAI limits.").font(.caption).foregroundStyle(.secondary)
                     Button("Save monitoring settings") {
@@ -489,8 +496,14 @@ struct PreferencesView: View {
                         }
                     }.disabled(model.busy)
                     Button("Show local data folder") { NSWorkspace.shared.open(model.support) }
+                    Button("Test low-credit dialog") {
+                        do {
+                            try Data(UUID().uuidString.utf8).write(to: model.support.appendingPathComponent("test-capacity-dialog.request"), options: .atomic)
+                            model.notice = "The background monitor will show the test dialog shortly."
+                        } catch { model.error = error.localizedDescription }
+                    }.disabled(!model.connected)
                     Button("Open service log") { NSWorkspace.shared.open(model.support.appendingPathComponent("backend.log")) }
-                    Text("Closing the dashboard keeps monitoring active in the menu bar. Quitting the app stops monitoring. Your Mac must be awake and connected; phone push is not available yet.").font(.caption).foregroundStyle(.secondary)
+                    Text("The background monitor keeps checking after this window is closed or the dashboard app is quit, and starts again at login. Low-credit dialogs show every option’s balance and stay open until OK. Turn off automatic monitoring above to pause checks. Your Mac must be awake and connected.").font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(28)
         }.onAppear {

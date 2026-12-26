@@ -38,6 +38,7 @@ def settings(tmp_path, **overrides):
         "OPENAI_ADMIN_KEY": "",
         "MONITOR_DATABASE_PATH": tmp_path / "test.sqlite3",
         "MONITOR_SCHEDULER_ENABLED": False,
+        "MONITOR_JETBRAINS_SETTINGS_ROOT": tmp_path / "jetbrains-settings",
     }
     return Settings(**(values | overrides))
 

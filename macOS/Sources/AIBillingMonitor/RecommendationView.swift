@@ -23,9 +23,9 @@ struct RecommendationPanel: View {
         return power != saved.text("power") || speed != saved.text("speed") || allowSharedAPI != saved.flag("allow_shared_api")
     }
     var body: some View {
-        Panel(title: "Recommended for your next task") {
+        Panel(title: "Recommended for your next task", spacing: 10, contentPadding: 16) {
             HStack(alignment: .top, spacing: 24) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Power required").font(.caption).foregroundStyle(.secondary)
                     Picker("Power required", selection: $power) {
                         Text("Routine edits").tag("routine")
@@ -33,7 +33,7 @@ struct RecommendationPanel: View {
                         Text("Complex work").tag("complex")
                     }.pickerStyle(.segmented).labelsHidden()
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Speed preference").font(.caption).foregroundStyle(.secondary)
                     Picker("Speed preference", selection: $speed) {
                         Text("Save allowance").tag("conserve")
@@ -57,16 +57,14 @@ struct RecommendationPanel: View {
             Divider()
             if !choice.isEmpty {
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Label(choice.text("title"), systemImage: "sparkles").font(.title2.bold())
                         Text(choice.text("model_profile")).font(.callout.weight(.medium))
                         Text(choice.text("speed_profile")).font(.callout)
                     }
                     Spacer(minLength: 12)
-                    VStack(alignment: .trailing, spacing: 6) {
+                    VStack(alignment: .trailing, spacing: 4) {
                         Text(choice.text("remaining")).font(.title3.bold()).monospacedDigit()
-                        Text(choice.text("source").capitalized + " source").font(.caption)
-                        Text("Updated \(dateText(choice.text("last_updated")))").font(.caption)
                         Text("Reset \(choice.text("reset_at").isEmpty ? "Unknown" : dateText(choice.text("reset_at")))").font(.caption)
                     }.foregroundStyle(.secondary)
                 }
@@ -77,6 +75,8 @@ struct RecommendationPanel: View {
             DisclosureGroup("Details") {
                 VStack(alignment: .leading, spacing: 10) {
                     if !choice.isEmpty {
+                        Text("Source: \(choice.text("source").capitalized)")
+                        Text("Updated \(dateText(choice.text("last_updated")))")
                         if let reasons = choice["reasons"] as? [String] {
                             ForEach(Array(reasons.enumerated()), id: \.offset) { _, reason in
                                 Label(reason, systemImage: "checkmark.circle")

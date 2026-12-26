@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MonitorSupport
 import ServiceManagement
 import SwiftUI
 
@@ -54,11 +55,9 @@ struct AppFailure: LocalizedError {
     @Published var freePoolSettings: Record = [:]
     @Published var alerts: [Record] = []
     let support = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AI Billing Monitor")
-    private var process: Process?
     private var port = 0
     private var token = ""
     private var refreshTask: Task<Void, Never>?
-    private var logHandle: FileHandle?
     var quitting = false
     var fresh: Bool { connected && !status.flag("data_stale") }
     var usdPerAUD: Decimal? { history.object("exchange_rate").number("usd_per_aud") }
@@ -80,38 +79,15 @@ struct AppFailure: LocalizedError {
         error = nil
         defer { starting = false }
         do {
-            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-            let ready = support.appendingPathComponent("ready-\(ProcessInfo.processInfo.processIdentifier).json")
-            try? FileManager.default.removeItem(at: ready)
-            guard let executable = Bundle.main.resourceURL?.appendingPathComponent("backend/monitor-backend"), FileManager.default.isExecutableFile(atPath: executable.path) else {
-                throw AppFailure(message: "The bundled monitoring service is missing. Rebuild the Mac app.")
-            }
-            let child = Process()
-            child.executableURL = executable
-            child.arguments = ["--support", support.path, "--ready-file", ready.path, "--parent-pid", String(ProcessInfo.processInfo.processIdentifier)]
-            if let source = Bundle.main.object(forInfoDictionaryKey: "MonitorImportDirectory") as? String,
-               FileManager.default.fileExists(atPath: source + "/.env") {
-                child.arguments! += ["--import-dir", source]
-            }
-            let log = support.appendingPathComponent("backend.log")
-            if !FileManager.default.fileExists(atPath: log.path) { FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
-            let handle = try FileHandle(forWritingTo: log)
-            handle.seekToEndOfFile()
-            logHandle = handle
-            child.standardOutput = handle
-            child.standardError = handle
-            try child.run()
-            process = child
-            for _ in 0..<300 {
-                if let data = try? Data(contentsOf: ready), let object = try? JSONSerialization.jsonObject(with: data) as? Record {
-                    if let failure = object["error"] as? String { throw AppFailure(message: failure) }
-                    if let value = object["port"] as? Int, value == 8781,
-                       object["pid"] as? Int32 == child.processIdentifier {
+            try BackgroundMonitor.ensureRunning()
+            for _ in 0..<600 {
+                if let data = try? Data(contentsOf: BackgroundMonitor.readyFile),
+                   let object = try? JSONSerialization.jsonObject(with: data) as? Record {
+                    if let value = object["port"] as? Int, value == 8781, object["pid"] is NSNumber {
                         port = value
                         break
                     }
                 }
-                guard child.isRunning else { throw AppFailure(message: "The monitoring service stopped during startup. Check the service log in Settings.") }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
             guard port > 0 else { throw AppFailure(message: "The monitoring service took too long to start. Try again.") }
@@ -122,11 +98,6 @@ struct AppFailure: LocalizedError {
                 while !Task.isCancelled {
                     do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
                     guard let self, !self.quitting else { return }
-                    if self.process?.isRunning != true {
-                        self.stop()
-                        await self.start()
-                        return
-                    }
                     do { try await self.reload() } catch { self.error = error.localizedDescription; self.connected = false }
                 }
             }
@@ -138,10 +109,6 @@ struct AppFailure: LocalizedError {
     func stop() {
         refreshTask?.cancel()
         refreshTask = nil
-        if let process, process.isRunning { process.terminate() }
-        process = nil
-        try? logHandle?.close()
-        logHandle = nil
         connected = false
         port = 0
     }
@@ -218,6 +185,7 @@ struct AppFailure: LocalizedError {
         FileManager.default.createFile(atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600])
         _ = try FileManager.default.replaceItemAt(support.appendingPathComponent("config.env"), withItemAt: temporary)
         stop()
+        try BackgroundMonitor.restart()
         await start()
         if !connected { throw AppFailure(message: error ?? "The service could not restart.") }
         notice = "Credential saved on this Mac."

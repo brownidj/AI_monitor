@@ -12,11 +12,14 @@ from typing import Literal
 import httpx
 from pydantic import Field, model_validator
 
+from .claude import ClaudeAccount, claude_card
 from .collectors.codex_usage import CodexUsage, collect_codex
+from .collectors.jetbrains_ide_settings import ide_usage, scan_ide_settings
 from .collectors.jetbrains_usage import collect_central
 from .collectors.openai_costs import CollectorError
+from .collectors.openai_credit import APICreditBalance, CreditSyncSettings, collect_credit
 from .collectors.openai_usage import DailyUsage, collect_usage
-from .jetbrains import licence_summaries
+from .jetbrains import IDEAssignments, credit_warning, licence_summaries
 from .models import Model
 from .monitoring_storage import next_month, utc_start
 from .recommendations import RecommendationPreferences, recommend
@@ -79,6 +82,96 @@ class UsageStore:
                 "CREATE TABLE IF NOT EXISTS recommendation_settings "
                 "(id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)"
             )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS openai_credit_balances "
+                "(scope TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS openai_credit_sync "
+                "(scope TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS claude_account "
+                "(id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS jetbrains_ide_assignments "
+                "(licence_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+
+    def ide_assignments(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            rows = connection.execute("SELECT payload FROM jetbrains_ide_assignments").fetchall()
+        return [IDEAssignments.model_validate_json(row[0]) for row in rows]
+
+    def save_ide_assignments(self, value: IDEAssignments):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO jetbrains_ide_assignments VALUES (?, ?) "
+                "ON CONFLICT(licence_id) DO UPDATE SET payload=excluded.payload",
+                (value.licence_id, value.model_dump_json()),
+            )
+        return value
+
+    def clear_ide_assignments(self, licence_id):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "DELETE FROM jetbrains_ide_assignments WHERE licence_id=?", (licence_id,)
+            )
+
+    def claude_account(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute("SELECT payload FROM claude_account WHERE id=1").fetchone()
+        return ClaudeAccount.model_validate_json(row[0]) if row else None
+
+    def save_claude_account(self, value: ClaudeAccount):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO claude_account VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                (value.model_dump_json(),),
+            )
+        return value
+
+    def clear_claude_account(self):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("DELETE FROM claude_account WHERE id=1")
+
+    def credit_sync_settings(self, scope):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute(
+                "SELECT payload FROM openai_credit_sync WHERE scope=?", (scope,)
+            ).fetchone()
+        return CreditSyncSettings.model_validate_json(row[0]) if row else CreditSyncSettings()
+
+    def save_credit_sync_settings(self, scope, value: CreditSyncSettings):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO openai_credit_sync VALUES (?, ?) "
+                "ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",
+                (scope, value.model_dump_json()),
+            )
+        return value
+
+    def credit_balance(self, scope):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute(
+                "SELECT payload FROM openai_credit_balances WHERE scope=?", (scope,)
+            ).fetchone()
+        return APICreditBalance.model_validate_json(row[0]) if row else None
+
+    def save_credit_balance(self, scope, value: APICreditBalance):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO openai_credit_balances VALUES (?, ?) "
+                "ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",
+                (scope, value.model_dump_json()),
+            )
+        return value
+
+    def clear_credit_balance(self, scope):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute("DELETE FROM openai_credit_balances WHERE scope=?", (scope,))
 
     def recommendation_preferences(self):
         with closing(sqlite3.connect(self.path)) as connection:
@@ -329,6 +422,17 @@ class OverviewService:
             async def codex(now):
                 return await self.codex_probe()
 
+            async def credit(now):
+                settings = self.store.credit_sync_settings(self.monitor.scope)
+                value = await collect_credit(settings.organization, now)
+                # Disabling sync or saving a manual correction during the browser
+                # read must prevent that in-flight read from overwriting it.
+                if settings.enabled and settings == self.store.credit_sync_settings(
+                    self.monitor.scope
+                ):
+                    self.store.save_credit_balance(self.monitor.scope, value)
+                return value
+
             async def central(now):
                 payload = await self.central_probe()
                 records = Store(self.config.database_path)
@@ -346,7 +450,11 @@ class OverviewService:
             ]
             if self.config.central_licence_ids:
                 polls.append(poll("jetbrains", "central_cli", central))
+            if self.store.credit_sync_settings(self.monitor.scope).enabled:
+                polls.append(poll("openai_credit", self.monitor.scope, credit))
             await asyncio.gather(*polls)
+            # Evaluate new quota readings immediately, including manual refreshes.
+            await self.monitor.check_jetbrains()
         return {"status": "complete"}
 
     def jetbrains_summaries(self):
@@ -359,7 +467,16 @@ class OverviewService:
             records.licences(),
         )
         observation = self.store.observation("jetbrains", "central_cli")
+        assignments = {value.licence_id: value for value in self.store.ide_assignments()}
+        detection = scan_ide_settings(
+            self.config.jetbrains_settings_root,
+            {summary["licence_id"] for summary in summaries},
+            self.monitor.clock().astimezone(UTC),
+        )
         for summary in summaries:
+            manual = assignments.get(summary["licence_id"])
+            summary["ide_assignments"] = manual.model_dump(mode="json") if manual else None
+            summary["ide_usage"] = ide_usage(detection, summary["licence_id"], manual)
             latest = summary["latest"]
             configured = summary["licence_id"] in self.config.central_licence_ids
             summary["automatic_monitoring"] = configured
@@ -372,6 +489,7 @@ class OverviewService:
                     daily_credit_use=None,
                     estimated_exhaustion_at=None,
                 )
+            summary["credit_warning"] = credit_warning(summary)
         return summaries
 
     async def serve(self):
@@ -394,6 +512,39 @@ class OverviewService:
             scope, now.date().replace(day=1), now.date() + timedelta(days=1), now
         )
         api = base_card("api_spending", "OpenAI API spending", "live")
+        credit = self.store.credit_balance(scope)
+        credit_observation = self.store.observation("openai_credit", scope)
+        credit_sync = self.store.credit_sync_settings(scope)
+        api["credit_sync"] = credit_sync.model_dump() | {
+            "last_attempt": credit_observation["last_attempt"],
+            "error": credit_observation["error"] if credit_sync.enabled else None,
+            "interval_minutes": 5,
+        }
+        api["available_credit"] = {
+            "balance": str(credit.balance) if credit else None,
+            "currency": "USD",
+            "source": credit.source if credit else "manual",
+            "observed_at": credit.observed_at.isoformat() if credit else None,
+            "data_status": (
+                "not_configured"
+                if credit is None
+                else "future_observation"
+                if credit.observed_at > now
+                else "stale"
+                if (
+                    (
+                        credit.source == "safari_billing"
+                        and (
+                            not credit_sync.enabled
+                            or credit_observation["error"]
+                            or now - credit.observed_at > timedelta(minutes=10)
+                        )
+                    )
+                    or now - credit.observed_at > timedelta(hours=48)
+                )
+                else "current"
+            ),
+        }
         api["last_updated"] = (
             history.last_success_at.isoformat() if history.last_success_at else None
         )
@@ -487,7 +638,14 @@ class OverviewService:
         for summary in self.jetbrains_summaries():
             identity = summary["licence_id"]
             card = base_card("jetbrains:" + identity, "JetBrains AI · " + identity, "manual")
-            card.update(data_status=summary["data_status"], preferred=summary["preferred"])
+            card.update(
+                data_status=summary["data_status"],
+                preferred=summary["preferred"],
+                credit_warning=summary["credit_warning"],
+                licence_id=identity,
+                ide_assignments=summary["ide_assignments"],
+                ide_usage=summary["ide_usage"],
+            )
             latest = summary["latest"]
             if latest:
                 card["source"] = "live" if latest.source == "central_cli" else "manual"
@@ -513,12 +671,15 @@ class OverviewService:
                 + " · monthly reset "
                 + (str(summary["next_reset_at"]) if summary["next_reset_at"] else "unknown"),
                 "Monitor preferred" if summary["preferred"] else "Monitored independently",
-                "PyCharm selected licence unknown; this monitor cannot detect or change it.",
+                "IDE settings report saved AI licence selections, not active credit consumption. "
+                "Manual assignments are used when detection is unavailable.",
             ]
             card["error"] = summary["collection_error"]
             jetbrains_cards.append(card)
         free = pool_cards(self.store.settings(scope), self.store.observation("openai", scope), now)
-        cards = [api, *free, codex, *jetbrains_cards]
+        # Preserve the old pool's settings and usage without presenting it as an account option.
+        free = [card for card in free if card["id"] != "free_small"]
+        cards = [api, *free, claude_card(self.store.claude_account(), now), codex, *jetbrains_cards]
         return {
             "generated_at": now.isoformat(),
             "refresh_minutes": 5,

@@ -2,9 +2,10 @@
 
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field, StringConstraints, model_validator
 
 from .models import JetBrainsSnapshot, Model, Subscription
 from .monitoring_models import Alert
@@ -13,9 +14,77 @@ SCOPE = "jetbrains"
 STALE_HOURS = 48
 
 
+def credit_warning(summary: dict) -> dict | None:
+    """Keep low recorded balances visible independently of inbox acknowledgement."""
+    latest = summary["latest"]
+    remaining = summary["remaining_percent"]
+    status = summary["data_status"]
+    if latest is None or remaining > 25 or status == "future_observation":
+        return None
+    identity = latest.licence_id
+    if status == "reset_due":
+        return {
+            "severity": "warning",
+            "title": f"Confirm renewed JetBrains credits · {identity}",
+            "message": "The recorded reset is due. Refresh or record the current balance; "
+            "renewed credits have not been verified.",
+        }
+    exhausted = latest.monthly_remaining == 0
+    title = (
+        "JetBrains included credits exhausted"
+        if exhausted
+        else "JetBrains credits critically low"
+        if remaining <= 5
+        else "JetBrains credits running low"
+    )
+    message = (
+        f"{latest.monthly_remaining:g} of {latest.monthly_allocation:g} included credits "
+        f"remain ({remaining:.1f}%). "
+    )
+    if latest.top_up_remaining > 0:
+        message += f"Purchased credits recorded separately: {latest.top_up_remaining:g}. "
+    elif exhausted:
+        message += "No purchased credits recorded. Use another available licence or allowance. "
+    else:
+        message += "Consider another available licence or allowance before these run out. "
+    if status == "stale":
+        title = "Last recorded: " + title
+        message = "Balance check overdue or failed. " + message + "Refresh to confirm. "
+    elif latest.source != "central_cli":
+        message = "Last manual observation: " + message
+    return {
+        "severity": "urgent" if remaining <= 5 and status != "stale" else "warning",
+        "title": f"{title} · {identity}",
+        "message": message.strip(),
+        "reset_at": summary["next_reset_at"].isoformat() if summary["next_reset_at"] else None,
+    }
+
+
 class JetBrainsPreferences(Model):
     no_topups: bool = False
     preferred_licence_id: str = "V77PXJQ7DS"
+
+
+class IDEAssignments(Model):
+    licence_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+    ]
+    ides: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    ] = Field(max_length=20)
+    confirmed_at: AwareDatetime
+    source: Literal["manual"] = "manual"
+
+    @model_validator(mode="after")
+    def unique_ides(self):
+        seen = set()
+        names = []
+        for name in self.ides:
+            if name.casefold() not in seen:
+                names.append(name)
+                seen.add(name.casefold())
+        self.ides = names
+        return self
 
 
 def quota_reset(snapshot: JetBrainsSnapshot, timezone: str) -> datetime | None:
@@ -217,19 +286,21 @@ def candidates(
                 "No top-up planned. Use Air with Codex/ChatGPT until the recorded reset on "
                 f"{reset.astimezone(zone):%d %b %Y at %H:%M %Z}. "
                 "Check the renewed balance before switching back to AI Assistant.",
-                severity="info",
+                severity="urgent",
                 expires=reset,
                 details={"threshold_percent": "0", "cycle": cycle},
             )
         else:
             remaining = summary["remaining_percent"]
             # Return all crossed levels; durable evaluation announces only the most urgent new one.
-            for threshold in (25, 10, 5):
+            for threshold in (25, 10, 5, 0):
                 if remaining <= threshold:
                     add(
                         f"jb-low:{cycle}:{threshold}",
                         "jetbrains_low_credits",
-                        f"JetBrains included credits at or below {threshold}%",
+                        "JetBrains included credits exhausted"
+                        if threshold == 0
+                        else f"JetBrains included credits at or below {threshold}%",
                         f"Last observed: {latest.monthly_remaining} of {latest.monthly_allocation} "
                         f"included credits remain. Purchased credits: {latest.top_up_remaining}. "
                         "This is a balance observation, not a card charge.",

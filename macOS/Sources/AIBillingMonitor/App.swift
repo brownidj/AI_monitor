@@ -24,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuBarExtra("AI Billing Monitor", systemImage: "chart.bar.fill") {
             Text("API spending: \(money(model.history.number("converted_total_estimate")))")
             Text(model.fresh ? "Monitoring is up to date" : "Monitoring needs attention")
+            Text("Checks continue after quitting this dashboard.")
             Divider()
             Button("Open dashboard") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
             Button("Check now") { model.checkNow() }.disabled(model.busy || !model.connected)

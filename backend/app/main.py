@@ -11,10 +11,12 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .claude import ClaudeAccount
 from .collectors.openai_costs import CollectorError, collect_costs
+from .collectors.openai_credit import APICreditBalance, CreditSyncSettings
 from .config import Settings
 from .forecasting import forecast_recharge, renewal_previews
-from .jetbrains import JetBrainsPreferences
+from .jetbrains import IDEAssignments, JetBrainsPreferences
 from .models import (
     CostsReport,
     JetBrainsSnapshot,
@@ -94,6 +96,20 @@ def create_app(
             raise HTTPException(401, "Invalid app token", headers={"WWW-Authenticate": "Bearer"})
 
     protected = [Depends(authorize)]
+
+    @app.get("/v1/claude/account", dependencies=protected)
+    def claude_account():
+        return overview.store.claude_account()
+
+    @app.put("/v1/claude/account", dependencies=protected)
+    def save_claude_account(value: ClaudeAccount):
+        if value.observed_at > monitor.clock().astimezone(UTC):
+            raise HTTPException(422, "Observation time cannot be in the future.")
+        return overview.store.save_claude_account(value)
+
+    @app.delete("/v1/claude/account", status_code=204, dependencies=protected)
+    def clear_claude_account():
+        overview.store.clear_claude_account()
 
     @app.get("/v1/overview", dependencies=protected)
     def usage_overview():
@@ -189,6 +205,42 @@ def create_app(
             raise HTTPException(422, "Use an exclusive end_date 1–366 days after start_date.")
         return monitoring_store.history(monitor.scope, start, end, now)
 
+    @app.get("/v1/openai/credit-balance", dependencies=protected)
+    def api_credit_balance() -> APICreditBalance | None:
+        return overview.store.credit_balance(monitor.scope)
+
+    @app.put("/v1/openai/credit-balance", dependencies=protected)
+    def save_api_credit_balance(value: APICreditBalance) -> APICreditBalance:
+        if value.source != "manual":
+            raise HTTPException(422, "This endpoint accepts manual observations only.")
+        if value.observed_at > monitor.clock().astimezone(UTC):
+            raise HTTPException(422, "Observation time cannot be in the future.")
+        sync = overview.store.credit_sync_settings(monitor.scope)
+        overview.store.save_credit_sync_settings(
+            monitor.scope, sync.model_copy(update={"enabled": False})
+        )
+        return overview.store.save_credit_balance(monitor.scope, value)
+
+    @app.delete("/v1/openai/credit-balance", status_code=204, dependencies=protected)
+    def clear_api_credit_balance():
+        sync = overview.store.credit_sync_settings(monitor.scope)
+        overview.store.save_credit_sync_settings(
+            monitor.scope, sync.model_copy(update={"enabled": False})
+        )
+        overview.store.clear_credit_balance(monitor.scope)
+        return Response(status_code=204)
+
+    @app.get("/v1/openai/credit-sync", dependencies=protected)
+    def api_credit_sync_settings() -> CreditSyncSettings:
+        return overview.store.credit_sync_settings(monitor.scope)
+
+    @app.put("/v1/openai/credit-sync", dependencies=protected)
+    def save_api_credit_sync_settings(value: CreditSyncSettings) -> CreditSyncSettings:
+        value.organization = value.organization.strip()
+        if value.enabled and not value.organization:
+            raise HTTPException(422, "Enter the OpenAI organization shown in Safari.")
+        return overview.store.save_credit_sync_settings(monitor.scope, value)
+
     @app.get("/v1/alerts", dependencies=protected)
     def alert_inbox(limit: Annotated[int, Query(ge=1, le=500)] = 100) -> list[Alert]:
         return monitoring_store.alerts(monitor.scope, limit)
@@ -255,6 +307,30 @@ def create_app(
     @app.get("/v1/jetbrains/settings", dependencies=protected)
     def jetbrains_settings() -> JetBrainsPreferences:
         return monitoring_store.jetbrains_preferences()
+
+    def require_jetbrains_licence(licence_id):
+        if not any(row["licence_id"] == licence_id for row in overview.jetbrains_summaries()):
+            raise HTTPException(404, "JetBrains licence not found")
+
+    @app.get("/v1/jetbrains/ide-assignments", dependencies=protected)
+    def ide_assignments(licence_id: str):
+        require_jetbrains_licence(licence_id)
+        return next(
+            (row for row in overview.store.ide_assignments() if row.licence_id == licence_id),
+            None,
+        )
+
+    @app.put("/v1/jetbrains/ide-assignments", dependencies=protected)
+    def save_ide_assignments(value: IDEAssignments):
+        require_jetbrains_licence(value.licence_id)
+        if value.confirmed_at > monitor.clock().astimezone(UTC):
+            raise HTTPException(422, "Confirmation time cannot be in the future.")
+        return overview.store.save_ide_assignments(value)
+
+    @app.delete("/v1/jetbrains/ide-assignments", status_code=204, dependencies=protected)
+    def clear_ide_assignments(licence_id: str):
+        require_jetbrains_licence(licence_id)
+        overview.store.clear_ide_assignments(licence_id)
 
     @app.put("/v1/jetbrains/settings", dependencies=protected)
     async def save_jetbrains_settings(value: JetBrainsPreferences) -> JetBrainsPreferences:

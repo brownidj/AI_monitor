@@ -4,11 +4,11 @@ A personal app for monitoring ChatGPT renewals, OpenAI API costs and JetBrains A
 
 ## Run the Mac app
 
-Open **AI Billing Monitor** in `~/Applications`. It includes its backend runtime, imports your existing local configuration/history on first launch, and monitors without a Terminal window. Its private backend uses the fixed address **127.0.0.1:8781**. Closing the dashboard keeps monitoring active in the menu bar; quitting the app stops it. Login launch can be enabled in Settings.
+Open **AI Billing Monitor** in `~/Applications`. It includes its backend runtime, imports your existing local configuration/history on first launch, and monitors without a Terminal window. Its private backend uses the fixed address **127.0.0.1:8781**. An independent per-user background helper continues checking after the dashboard is hidden, closed or quit, and starts at login. Low-credit dialogs show every option's balance and stay open until **OK**. Monitoring and alert delivery can be paused in Settings; card warnings are tucked into **Details**. See [background monitoring](docs/mac_app.md#low-credit-dialogs-and-background-checks-v090).
 
 The app's data is stored in `~/Library/Application Support/AI Billing Monitor/`. See the [Mac app guide](docs/mac_app.md) for migration, build and lifecycle details. The current build is for Apple Silicon Macs with macOS 14 or later.
 
-To make a manual top-up, choose **Buy OpenAI credits…** in Overview, Settings or the menu-bar menu. Review the amount and authorise payment on the official OpenAI billing website opened by the app. The app does not submit a payment or automatically read the resulting credit balance.
+To make a manual top-up, choose **Buy OpenAI credits…** in Overview, Settings or the menu-bar menu. Review the amount and authorise payment on the official OpenAI billing website opened by the app. The app does not submit a payment. **Available API credit** is separate from monthly budget remaining. In **Configure API credit…**, enable automatic Safari checks and enter the organization name matching this monitor's OpenAI key. Keep one signed-in OpenAI billing overview tab open in Safari and allow the required Safari/macOS Automation permissions. The background monitor reloads and reads that page every five minutes, preserving zero and negative balances. Failed checks preserve the previous value and timestamp and mark it stale. Manual entry remains available and disables automatic checks.
 
 ## Current status
 
@@ -18,11 +18,12 @@ Implemented:
 
 - A top-of-overview recommendation based on fresh allowances, task difficulty and speed preference, with explanations, alternatives and optional shared-API task suitability. This advises which account and model profile to select without automatically switching or spending.
 
-- Combined overview for API spending, two configured daily free-token pools, Codex ChatGPT allowance and JetBrains credits, with source/freshness/reset metadata.
+- Combined overview for API spending, the configured larger-model daily free-token pool, Claude subscription allowance, Codex ChatGPT allowance and JetBrains credits, with source/freshness/reset metadata. Claude replaces the mini/nano card and supports manual account, plan and usage-window entry from Claude Settings → Usage; it does not sign in or refresh automatically.
 - Independent five-minute read-only token and Codex quota collection, preserving last-good data on failure. Free-pool estimates require recorded enrollment and shared projects.
 
 - Create, edit, list and delete manually entered ChatGPT or JetBrains subscriptions.
 - Track personal JetBrains AI credits through configured Central CLI collection or manual observations, with low-credit alerts, depletion estimates and purchased-credit expiry reminders. Air can use other provider accounts without a JetBrains AI plan.
+- Automatically detect saved AI licence selections from versioned JetBrains IDE settings. **Used by IDEs → Manage IDE assignments…** shows detected profiles and check times, with retained manual assignments as a fallback. Saved settings do not establish active credit consumption.
 - Send JetBrains renewal reminders 7, 3 and 1 day before the entered date and on the due date; preview ChatGPT renewal reminders.
 - Calculate an explicitly estimated recharge threshold time from manually supplied balances and spending rates.
 - Query the supported OpenAI organization costs API, including pagination, decimal amounts, currency separation and project/line-item grouping.
@@ -32,7 +33,7 @@ Implemented:
 - Display dated AU$ estimates using the RBA daily AUD/USD series, with missing/stale-rate warnings.
 - Track repeated collection failures, recovery, notification attempts and acknowledgments.
 
-Not yet implemented: iPhone/Android push notifications, scheduled ChatGPT subscription reminders, Gmail integration, automatic credit balances, multi-user authentication, cloud deployment or the Flutter application. A configured OpenAI key is not evidence that its permissions or connection have been verified; successful automatic syncs are recorded separately.
+Not yet implemented: iPhone/Android push notifications, scheduled ChatGPT subscription reminders, Gmail integration, a supported OpenAI prepaid-balance API connector, multi-user authentication, cloud deployment or the Flutter application. Automatic credit collection currently reads Safari's billing page. A configured OpenAI key is not evidence that its permissions or connection have been verified; successful automatic syncs are recorded separately.
 
 ## Open in PyCharm
 
@@ -118,7 +119,7 @@ Threshold comparisons preserve the source budget's currency. Notification amount
 
 Repeated checks and ordinary restarts do not recreate the same monthly threshold alert. If several thresholds have already been crossed, only the highest new one is announced. Month changes and budget-rule changes establish a new evaluation period. Delivery attempts are capped at five with backoff. An OS submission is recorded as `submitted_to_macos`; it is not proof of display. macOS notification permissions, Focus and the signed-in desktop session affect visibility. An external submission followed by a crash before local acknowledgment can still produce a duplicate on retry.
 
-Collection and Mac alerts depend on this Mac being awake, online and running the app. When using the manual development-server command instead, closing its terminal stops that server. There is no independent stopped-worker alarm or iPhone delivery yet. See the [operations notes](docs/operations.md).
+Collection and Mac alerts depend on this Mac being awake, signed in and online. The installed Mac app's background helper runs independently of the dashboard. When using the manual development-server command instead, closing its terminal stops that server. There is no independent stopped-worker alarm or iPhone delivery yet. See the [operations notes](docs/operations.md).
 
 ## Verification
 

@@ -57,6 +57,23 @@ def main():
     shutil.copy2(
         ROOT / "macOS/.build/release/AIBillingMonitor", contents / "MacOS/AIBillingMonitor"
     )
+    agent = contents / "Library/LoginItems/AI Billing Monitor Agent.app/Contents"
+    (agent / "MacOS").mkdir(parents=True)
+    shutil.copy2(ROOT / "macOS/.build/release/MonitorAgent", agent / "MacOS/MonitorAgent")
+    with (agent / "Info.plist").open("wb") as output:
+        plistlib.dump(
+            {
+                "CFBundleIdentifier": "au.david.aibillingmonitor.agent",
+                "CFBundleName": "AI Billing Monitor Agent",
+                "CFBundleExecutable": "MonitorAgent",
+                "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "22",
+                "LSMinimumSystemVersion": "14.0",
+                "LSUIElement": True,
+                "NSAppleEventsUsageDescription": "Read the API credit balance from your signed-in OpenAI billing tab in Safari.",
+            },
+            output,
+        )
     shutil.copytree(BUILD / "python/monitor-backend", contents / "Resources/backend")
     run(["swift", str(ROOT / "scripts/make_icon.swift"), str(BUILD / "icon.png")])
     iconset = BUILD / "AppIcon.iconset"
@@ -83,10 +100,11 @@ def main():
         "CFBundleExecutable": "AIBillingMonitor",
         "CFBundleIconFile": "AppIcon",
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.8.1",
-        "CFBundleVersion": "17",
+        "CFBundleShortVersionString": "0.9.2",
+        "CFBundleVersion": "22",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
+        "NSAppleEventsUsageDescription": "Read the API credit balance from your signed-in OpenAI billing tab in Safari.",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         # Import hint is a path only. No keys or database files are bundled.
         "MonitorImportDirectory": str(ROOT / "backend"),
