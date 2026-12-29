@@ -59,7 +59,11 @@ def recommend(cards: list[dict], preferences: RecommendationPreferences, now: da
             score = 90 if left > 10 else 30
             route = "Claude with subscription sign-in"
             connection = "Select Claude Code and sign in with the matching Claude subscription."
-            reasons.append(f"Your manual Claude observation records {left:g}% remaining.")
+            reasons.append(
+                f"Claude's signed-in Usage page reports {left:g}% remaining."
+                if card["source"] == "live"
+                else f"Your manual Claude observation records {left:g}% remaining."
+            )
             cautions.append(
                 "Confirm all relevant limits in Claude Settings → Usage before starting."
             )

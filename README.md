@@ -18,12 +18,12 @@ Implemented:
 
 - A top-of-overview recommendation based on fresh allowances, task difficulty and speed preference, with explanations, alternatives and optional shared-API task suitability. This advises which account and model profile to select without automatically switching or spending.
 
-- Combined overview for API spending, the configured larger-model daily free-token pool, Claude subscription allowance, Codex ChatGPT allowance and JetBrains credits, with source/freshness/reset metadata. Claude replaces the mini/nano card and supports manual account, plan and usage-window entry from Claude Settings → Usage; it does not sign in or refresh automatically.
+- Combined overview for API spending, the configured larger-model daily free-token pool, Claude subscription allowance, Codex ChatGPT allowance and JetBrains credits, with source/freshness/reset metadata. Claude replaces the mini/nano card and can read a persistent in-app or signed-in Safari Usage page every five minutes, with account matching, stale-data handling and retained manual entry as a fallback. Connect it in Account browsers or the card’s Details; in-app sessions refresh with their windows closed, and a not-yet-started session is recorded without inventing a reset time.
 - Independent five-minute read-only token and Codex quota collection, preserving last-good data on failure. Free-pool estimates require recorded enrollment and shared projects.
 
 - Create, edit, list and delete manually entered ChatGPT or JetBrains subscriptions.
 - Track personal JetBrains AI credits through configured Central CLI collection or manual observations, with low-credit alerts, depletion estimates and purchased-credit expiry reminders. Air can use other provider accounts without a JetBrains AI plan.
-- Automatically detect saved AI licence selections from versioned JetBrains IDE settings. **Used by IDEs → Manage IDE assignments…** shows detected profiles and check times, with retained manual assignments as a fallback. Saved settings do not establish active credit consumption.
+- Automatically detect saved AI licence selections from versioned JetBrains IDE settings. **Details → Used by IDEs / Manage IDE assignments…** shows detected profiles and check times, with retained manual assignments as a fallback. Saved settings do not establish active credit consumption.
 - Send JetBrains renewal reminders 7, 3 and 1 day before the entered date and on the due date; preview ChatGPT renewal reminders.
 - Calculate an explicitly estimated recharge threshold time from manually supplied balances and spending rates.
 - Query the supported OpenAI organization costs API, including pagination, decimal amounts, currency separation and project/line-item grouping.

@@ -129,6 +129,7 @@ def test_automatic_polling_preserves_last_good_balance_and_manual_override(tmp_p
         assert client.get(SYNC, headers=HEADERS).json() == {
             "enabled": False,
             "organization": "Personal",
+            "browser": "safari",
         }
 
 

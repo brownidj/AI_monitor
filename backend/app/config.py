@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     )
     timezone: str = Field(default="Australia/Brisbane", validation_alias="MONITOR_TIMEZONE")
     scheduler_enabled: bool = Field(default=True, validation_alias="MONITOR_SCHEDULER_ENABLED")
+    browser_bridge_directory: Path | None = Field(
+        default=None, validation_alias="MONITOR_BROWSER_BRIDGE_DIRECTORY"
+    )
     codex_executable: Path | None = Field(default=None, validation_alias="MONITOR_CODEX_EXECUTABLE")
     central_executable: Path | None = Field(
         default=None, validation_alias="MONITOR_CENTRAL_EXECUTABLE"
@@ -28,6 +31,14 @@ class Settings(BaseSettings):
     jetbrains_settings_root: Path = Field(
         default_factory=lambda: Path.home() / "Library/Application Support/JetBrains",
         validation_alias="MONITOR_JETBRAINS_SETTINGS_ROOT",
+    )
+    jetbrains_application_roots: list[Path] = Field(
+        default_factory=lambda: [
+            Path("/Applications"),
+            Path.home() / "Applications",
+            Path.home() / "Library/Application Support/JetBrains/Toolbox/apps",
+        ],
+        validation_alias="MONITOR_JETBRAINS_APPLICATION_ROOTS",
     )
 
     @field_validator("timezone")

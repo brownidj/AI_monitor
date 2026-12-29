@@ -62,6 +62,7 @@ def bootstrap(support: Path, source: Path | None) -> Settings:
         _env_file=environment,
         MONITOR_DATABASE_PATH=database,
         MONITOR_SCHEDULER_ENABLED=True,
+        MONITOR_BROWSER_BRIDGE_DIRECTORY=support / "browser",
     )
 
 

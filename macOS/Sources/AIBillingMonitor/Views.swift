@@ -3,13 +3,14 @@ import ServiceManagement
 import SwiftUI
 
 enum Section: String, CaseIterable, Identifiable {
-    case overview = "Overview", subscriptions = "Subscriptions", jetbrains = "JetBrains credits", alerts = "Alerts", settings = "Settings"
+    case overview = "Overview", subscriptions = "Subscriptions", jetbrains = "JetBrains credits", browsers = "Account browsers", alerts = "Alerts", settings = "Settings"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .overview: "chart.bar.xaxis"
         case .subscriptions: "calendar"
         case .jetbrains: "sparkles"
+        case .browsers: "globe"
         case .alerts: "bell"
         case .settings: "gearshape"
         }
@@ -48,6 +49,7 @@ struct MainView: View {
                     case .overview: OverviewView()
                     case .subscriptions: SubscriptionsView()
                     case .jetbrains: JetBrainsView()
+                    case .browsers: AccountBrowsersView()
                     case .alerts: AlertsView()
                     case .settings: PreferencesView()
                     }
@@ -330,10 +332,14 @@ struct JetBrainsView: View {
                 ForEach(model.jetbrainsSummary["licences"] as? [Record] ?? [], id: \.licenceKey) { licence in
                     Panel(title: licence.text("licence_id")) {
                         let latest = licence["latest"] as? Record ?? [:]
-                        if !licence.object("credit_warning").isEmpty {
-                            DisclosureGroup("Details") {
-                                CreditWarningView(warning: licence.object("credit_warning"))
-                            }
+                        DisclosureGroup("Details") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if !licence.object("credit_warning").isEmpty {
+                                        CreditWarningView(warning: licence.object("credit_warning"))
+                                    }
+                                    IDEAssignmentsView(licenceID: licence.text("licence_id"), assignment: licence.object("ide_assignments"), usage: licence.object("ide_usage"))
+                                    IDEProfileDetails(usage: licence.object("ide_usage"))
+                                }
                         }
                         Text(licence.flag("preferred") ? "Monitor preferred licence" : "Monitored independently")
                         Text("Included: \(latest.text("monthly_remaining")) / \(latest.text("monthly_allocation")) · \(licence.text("data_status"))")
@@ -346,7 +352,6 @@ struct JetBrainsView: View {
                         }
                         Text("Monthly reset: \(licence.text("next_reset_at").isEmpty ? "Unknown" : dateText(licence.text("next_reset_at")))")
                         Text("Last observation: \(dateText(latest.text("observed_at")))")
-                        IDEAssignmentsView(licenceID: licence.text("licence_id"), assignment: licence.object("ide_assignments"), usage: licence.object("ide_usage"))
                         Button("Prefer this licence in monitor") {
                             model.perform {
                                 _ = try await model.request("/v1/jetbrains/settings", method: "PUT", body: ["no_topups": noTopups, "preferred_licence_id": licence.text("licence_id")])

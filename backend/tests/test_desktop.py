@@ -23,6 +23,7 @@ def test_desktop_import_is_private_preserves_history_and_does_not_overwrite_edit
     settings = bootstrap(support, source)
     assert settings.database_path == support / "monitor.sqlite3"
     assert settings.scheduler_enabled is True
+    assert settings.browser_bridge_directory == support / "browser"
     assert settings.openai_admin_key.get_secret_value() == "fake-secret"
     assert support.stat().st_mode & 0o777 == 0o700
     assert (support / "config.env").stat().st_mode & 0o777 == 0o600

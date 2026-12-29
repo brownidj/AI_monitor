@@ -13,18 +13,16 @@ struct IDEAssignmentsView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Used by IDEs: \(description)")
+            if !ides.isEmpty {
+                Text("Used by IDEs: \(description)")
                 .font(.caption).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
             if !detected.isEmpty {
-                Text("Detected from IDE settings · Checked \(dateText(usage.text("checked_at")))")
+                Text("Installed IDEs · Detected from settings · Checked \(dateText(usage.text("checked_at")))")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             if !manual.isEmpty || usage.flag("manual_empty") && detected.isEmpty {
                 Text("Manual fallback\(detected.isEmpty ? "" : ": " + manual.joined(separator: " · ")) · Confirmed \(dateText(usage.text("manual_confirmed_at")))")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            if detected.isEmpty && !usage.text("checked_at").isEmpty {
-                Text("Settings checked \(dateText(usage.text("checked_at"))) · No matching selection detected")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             Button("Manage IDE assignments…") { showAssignments = true }
@@ -33,6 +31,32 @@ struct IDEAssignmentsView: View {
         .sheet(isPresented: $showAssignments) {
             IDEAssignmentsForm(licenceID: licenceID, assignment: assignment, usage: usage)
         }
+    }
+}
+
+struct IDEProfileDetails: View {
+    var usage: Record
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if (usage["ides"] as? [String] ?? []).isEmpty {
+                Text(usage.flag("manual_empty") ? "Used by IDEs: No IDEs assigned" : "Used by IDEs: Assignment unknown")
+                if !usage.text("checked_at").isEmpty {
+                    Text("Settings checked \(dateText(usage.text("checked_at"))) · No matching selection detected")
+                }
+            }
+            if !usage.records("old_profiles").isEmpty {
+                Text("Old saved IDE profiles").fontWeight(.semibold)
+                ForEach(usage.records("old_profiles"), id: \.profileKey) { profile in
+                    Text("\(profile.text("display_name")) · No matching installed version")
+                    if !profile.text("settings_updated_at").isEmpty {
+                        Text("Settings saved: \(dateText(profile.text("settings_updated_at")))")
+                    }
+                }
+            }
+            if let names = usage["hidden_manual_ides"] as? [String], !names.isEmpty {
+                Text("Manual entries without a verified installed version: \(names.joined(separator: ", "))")
+            }
+        }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
     }
 }
 
@@ -59,10 +83,10 @@ private struct IDEAssignmentsForm: View {
 
     private var detectedSettings: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Detected from IDE settings").font(.headline)
+            Text("Installed IDEs detected from settings").font(.headline)
             Text("Last checked: \(dateText(usage.text("checked_at")))")
             if usage.records("detected_profiles").isEmpty {
-                Text("No saved selection matching this licence was detected.")
+                Text("No installed IDE has a verified selection matching this licence.")
             }
             ForEach(usage.records("detected_profiles"), id: \.profileKey) { profile in
                 Text("\(profile.text("display_name")) · Settings saved \(dateText(profile.text("settings_updated_at")))")
@@ -77,7 +101,7 @@ private struct IDEAssignmentsForm: View {
                     }.padding(.top, 4)
                 }
             }
-            Text("Versioned profiles can remain after an IDE upgrade or removal. A saved selection does not establish that an IDE is running or consuming credits.")
+            Text("Only versions verified as installed appear in Used by IDEs. Old saved profiles are in the card’s Details. A saved selection does not establish active credit use.")
         }.font(.caption).foregroundStyle(.secondary)
     }
 
@@ -129,6 +153,10 @@ private struct IDEAssignmentsForm: View {
                     DatePicker("Last confirmed", selection: $confirmedAt, in: ...Date())
                     Text("Manual fallback entries do not change any IDE’s licence selection. Save with no IDEs selected to record No IDEs assigned when there are no detections.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if !(usage["hidden_manual_ides"] as? [String] ?? []).isEmpty {
+                        Text("Manual entries without a verified installed version stay saved and appear only in Details.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if !(usage["overridden_manual_ides"] as? [String] ?? []).isEmpty {
                         Text("Saved manual entries superseded by detected settings: \((usage["overridden_manual_ides"] as? [String] ?? []).joined(separator: ", ")).")
                             .font(.caption).foregroundStyle(.secondary)

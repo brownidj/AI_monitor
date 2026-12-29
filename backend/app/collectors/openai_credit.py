@@ -26,12 +26,13 @@ class APICreditBalance(Model):
     balance: Annotated[Decimal, Field(max_digits=20, decimal_places=8)]
     currency: Literal["USD"] = "USD"
     observed_at: AwareDatetime
-    source: Literal["manual", "safari_billing"] = "manual"
+    source: Literal["manual", "safari_billing", "in_app_browser"] = "manual"
 
 
 class CreditSyncSettings(Model):
     enabled: bool = False
     organization: str = Field(default="", max_length=120)
+    browser: Literal["safari", "in_app"] = "safari"
 
 
 # Read only the exact labelled value and the organization switcher. Never accept
@@ -105,7 +106,7 @@ end tell
 )
 
 
-def parse_balance(payload, organization, now):
+def parse_balance(payload, organization, now, source="safari_billing"):
     try:
         value = json.loads(payload)
         url = urlsplit(value["url"])
@@ -117,7 +118,7 @@ def parse_balance(payload, organization, now):
             raise ValueError
         if value["organization"] != organization:
             raise CollectorError(
-                "Safari is showing a different OpenAI organization. "
+                "The connected browser is showing a different OpenAI organization. "
                 "Select the organization configured for automatic credit checks."
             )
         amount = value["amount"].replace("−", "-")
@@ -129,7 +130,7 @@ def parse_balance(payload, organization, now):
         ):
             raise ValueError
         number = re.sub(r"US\$|USD|\$|,|\s", "", amount)
-        return APICreditBalance(balance=Decimal(number), observed_at=now, source="safari_billing")
+        return APICreditBalance(balance=Decimal(number), observed_at=now, source=source)
     except (ValueError, KeyError, TypeError, ArithmeticError):
         raise CollectorError(
             "The OpenAI billing page did not contain a verified API credit balance. "

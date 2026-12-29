@@ -39,6 +39,7 @@ def settings(tmp_path, **overrides):
         "MONITOR_DATABASE_PATH": tmp_path / "test.sqlite3",
         "MONITOR_SCHEDULER_ENABLED": False,
         "MONITOR_JETBRAINS_SETTINGS_ROOT": tmp_path / "jetbrains-settings",
+        "MONITOR_JETBRAINS_APPLICATION_ROOTS": [tmp_path / "Applications"],
     }
     return Settings(**(values | overrides))
 

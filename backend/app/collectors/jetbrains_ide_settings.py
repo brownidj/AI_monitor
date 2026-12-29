@@ -5,10 +5,14 @@ No product activation files, credentials, sessions, projects or logs are read.
 These are saved selections, not evidence of running IDEs or active billing.
 """
 
+import json
+import os
+import plistlib
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 from xml.etree import ElementTree
+from xml.parsers.expat import ExpatError
 
 from ..jetbrains import IDEAssignments
 
@@ -32,6 +36,69 @@ PROFILE = re.compile("(" + "|".join(PRODUCTS) + r")(\d{4}\.\d+(?:\.\d+)*(?:-EAP)
 SELECTORS = {("AipLicense", "licenseId"), ("JcpWorkspaceSelection", "accessLicenseId")}
 LICENCE_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 MAX_BYTES = 1_048_576
+
+
+def installed_ides(application_roots: list[Path]) -> list[dict]:
+    """Verify installed products and versions from app bundle metadata."""
+    bundles = set()
+    for application_root in application_roots:
+        if application_root.suffix == ".app" and application_root.is_dir():
+            bundles.add(application_root)
+            continue
+        for current, directories, _ in os.walk(application_root, followlinks=False):
+            current_path = Path(current)
+            if len(current_path.relative_to(application_root).parts) >= 6:
+                directories[:] = []
+                continue
+            for name in directories[:]:
+                if name.endswith(".app"):
+                    bundles.add(current_path / name)
+                    directories.remove(name)
+                elif name.startswith("."):
+                    directories.remove(name)
+    found = {}
+    for bundle in sorted(bundles):
+        try:
+            with (bundle / "Contents/Info.plist").open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                continue
+            plist = plistlib.loads(raw)
+            if not isinstance(plist, dict) or not str(
+                plist.get("CFBundleIdentifier", "")
+            ).lower().startswith("com.jetbrains."):
+                continue
+            with (bundle / "Contents/Resources/product-info.json").open("rb") as stream:
+                raw = stream.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                continue
+            product = json.loads(raw)
+            profile = product.get("dataDirectoryName", "")
+            version = product.get("version", "")
+            match = PROFILE.fullmatch(profile) if isinstance(profile, str) else None
+            if (
+                match is None
+                or not isinstance(version, str)
+                or not re.fullmatch(r"\d{4}\.\d+(?:\.\d+)*(?:[- .A-Za-z0-9]*)?", version)
+            ):
+                continue
+            ide = PRODUCTS[match[1]]
+            found[(profile, version)] = {
+                "ide": ide,
+                "profile": profile,
+                "version": version,
+                "display_name": f"{ide} {version}",
+            }
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            AttributeError,
+            plistlib.InvalidFileException,
+            ExpatError,
+        ):
+            continue
+    return [found[key] for key in sorted(found)]
 
 
 def read_selection(path: Path) -> tuple[str | None, str | None, str | None]:
@@ -64,8 +131,15 @@ def read_selection(path: Path) -> tuple[str | None, str | None, str | None]:
         return None, None, "AI licence settings could not be read."
 
 
-def scan_ide_settings(root: Path, known_licences: set[str], now: datetime) -> dict:
+def scan_ide_settings(
+    root: Path,
+    known_licences: set[str],
+    now: datetime,
+    application_roots: list[Path] | None = None,
+) -> dict:
     profiles = []
+    installations = installed_ides(application_roots or [])
+    installed_profiles = {row["profile"] for row in installations}
     message = ""
     try:
         directories = sorted(root.iterdir(), key=lambda path: path.name)
@@ -85,6 +159,7 @@ def scan_ide_settings(root: Path, known_licences: set[str], now: datetime) -> di
                 "version": version,
                 "profile": directory.name,
                 "display_name": f"{PRODUCTS[product]} {version}",
+                "installed": directory.name in installed_profiles,
                 "status": status,
                 "licence_id": identity if status == "detected" else None,
                 "settings_updated_at": updated,
@@ -94,7 +169,27 @@ def scan_ide_settings(root: Path, known_licences: set[str], now: datetime) -> di
         )
     if not profiles and not message:
         message = "No supported JetBrains IDE profiles found."
-    return {"checked_at": now.isoformat(), "profiles": profiles, "message": message}
+    # Installed IDEs may not have saved any licence settings yet.
+    saved_names = {row["profile"] for row in profiles}
+    for installation in installations:
+        if installation["profile"] not in saved_names:
+            profiles.append(
+                installation
+                | {
+                    "installed": True,
+                    "status": "unknown",
+                    "licence_id": None,
+                    "settings_updated_at": None,
+                    "reason": "No saved AI licence settings found.",
+                }
+            )
+            saved_names.add(installation["profile"])
+    return {
+        "checked_at": now.isoformat(),
+        "profiles": profiles,
+        "installations": installations,
+        "message": message,
+    }
 
 
 def name_key(name: str) -> str:
@@ -103,18 +198,42 @@ def name_key(name: str) -> str:
 
 def ide_usage(scan: dict, licence_id: str, manual: IDEAssignments | None) -> dict:
     """Prefer detected selections; preserve manual records as fallback without overwriting them."""
-    matched = [row for row in scan["profiles"] if row["licence_id"] == licence_id]
+    profiles = {row["profile"]: row for row in scan["profiles"]}
+    installed = [
+        profiles[app["profile"]] | {"display_name": app["display_name"], "version": app["version"]}
+        for app in scan["installations"]
+    ]
+    matched = [row for row in installed if row["licence_id"] == licence_id]
     # A generic manual product name is superseded by versioned detected selections.
     # Custom version names can still describe profiles without a readable selection.
     detected_names = {
         name_key(row[key])
-        for row in scan["profiles"]
+        for row in installed
         if row["status"] in ("detected", "unmonitored")
         for key in ("ide", "display_name", "profile")
     }
-    fallback = (
-        [name for name in manual.ides if name_key(name) not in detected_names] if manual else []
-    )
+    fallback = []
+    hidden_manual = []
+    for name in manual.ides if manual else []:
+        if name_key(name) in detected_names:
+            continue
+        # A manual fallback is visible only when it identifies an installed product/version.
+        matches = [
+            app["display_name"]
+            for app in scan["installations"]
+            if name_key(name)
+            in {
+                name_key(app["ide"]),
+                name_key(app["display_name"]),
+                name_key(app["profile"]),
+                name_key(profiles[app["profile"]]["display_name"]),
+            }
+        ]
+        for display_name in matches:
+            if display_name not in fallback:
+                fallback.append(display_name)
+        if not matches:
+            hidden_manual.append(name)
     overridden = (
         [name for name in manual.ides if name_key(name) in detected_names] if manual else []
     )
@@ -124,10 +243,17 @@ def ide_usage(scan: dict, licence_id: str, manual: IDEAssignments | None) -> dic
         "detected_ides": detected,
         "detected_profiles": matched,
         "manual_ides": fallback,
+        "hidden_manual_ides": hidden_manual,
         "overridden_manual_ides": overridden,
         "manual_confirmed_at": manual.confirmed_at.isoformat() if manual else None,
         "manual_empty": manual is not None and not manual.ides,
         "checked_at": scan["checked_at"],
         "message": scan["message"],
-        "unresolved_profiles": [row for row in scan["profiles"] if row["status"] != "detected"],
+        "unresolved_profiles": [row for row in installed if row["status"] != "detected"],
+        "old_profiles": [
+            row
+            for row in scan["profiles"]
+            if not row["installed"]
+            and (row["licence_id"] == licence_id or row["status"] != "detected")
+        ],
     }

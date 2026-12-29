@@ -9,6 +9,7 @@ import MonitorSupport
     private var lockFile: Int32 = -1
     private let support = BackgroundMonitor.support
     private var receipts = CapacityAlertReceipts()
+    private var accountBrowsers: AccountBrowserHost?
     private var receiptsFile: URL { support.appendingPathComponent("capacity-alert-receipts.json") }
     private var testRequestFile: URL { support.appendingPathComponent("test-capacity-dialog.request") }
 
@@ -17,6 +18,8 @@ import MonitorSupport
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             lockFile = Darwin.open(support.appendingPathComponent("agent.lock").path, O_CREAT | O_RDWR, 0o600)
             guard lockFile >= 0, flock(lockFile, LOCK_EX | LOCK_NB) == 0 else { exit(0) }
+            let owner = (0..<4).reduce(Bundle.main.bundleURL) { url, _ in url.deletingLastPathComponent() }
+            accountBrowsers = try AccountBrowserHost(support: support, owner: owner)
             if let data = try? Data(contentsOf: receiptsFile) {
                 receipts = try JSONDecoder().decode(CapacityAlertReceipts.self, from: data)
             }

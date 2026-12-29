@@ -1,5 +1,7 @@
 """Build an Apple Silicon .app with its own Python runtime; never package credentials/data."""
 
+import ast
+import json
 import os
 import plistlib
 import shutil
@@ -54,6 +56,17 @@ def main():
     contents = APP / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     (contents / "Resources").mkdir()
+    browser_scripts = {}
+    for provider, module, constant in [
+        ("claude", "claude_usage.py", "READ_USAGE_JS"),
+        ("openai", "openai_credit.py", "READ_BALANCE_JS"),
+    ]:
+        tree = ast.parse((ROOT / "backend/app/collectors" / module).read_text())
+        value = next(node.value for node in tree.body if isinstance(node, ast.Assign)
+                     and any(isinstance(target, ast.Name) and target.id == constant
+                             for target in node.targets))
+        browser_scripts[provider] = ast.literal_eval(value)
+    (contents / "Resources/browser-scripts.json").write_text(json.dumps(browser_scripts))
     shutil.copy2(
         ROOT / "macOS/.build/release/AIBillingMonitor", contents / "MacOS/AIBillingMonitor"
     )
@@ -70,7 +83,7 @@ def main():
                 "CFBundleVersion": "22",
                 "LSMinimumSystemVersion": "14.0",
                 "LSUIElement": True,
-                "NSAppleEventsUsageDescription": "Read the API credit balance from your signed-in OpenAI billing tab in Safari.",
+                "NSAppleEventsUsageDescription": "Read API credit and Claude subscription usage from your signed-in billing and Usage tabs in Safari.",
             },
             output,
         )
@@ -104,7 +117,7 @@ def main():
         "CFBundleVersion": "22",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
-        "NSAppleEventsUsageDescription": "Read the API credit balance from your signed-in OpenAI billing tab in Safari.",
+        "NSAppleEventsUsageDescription": "Read API credit and Claude subscription usage from your signed-in billing and Usage tabs in Safari.",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         # Import hint is a path only. No keys or database files are bundled.
         "MonitorImportDirectory": str(ROOT / "backend"),

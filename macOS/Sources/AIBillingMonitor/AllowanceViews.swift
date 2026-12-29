@@ -68,7 +68,7 @@ struct AllowanceCard: View {
         }
     }
     private var sourceBadge: some View {
-        Text(card.text("source").capitalized).font(.caption.bold())
+        Text(card.text("usage_source") == "in_app_browser" ? "In-app · automatic" : card.text("usage_source") == "safari_usage" ? "Safari · automatic" : card.flag("manual_fallback") ? "Manual fallback" : card.text("source").capitalized).font(.caption.bold())
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(sourceColor.opacity(0.12), in: Capsule()).foregroundStyle(sourceColor)
     }
@@ -91,8 +91,8 @@ struct AllowanceCard: View {
         let sync = card.object("credit_sync")
         return VStack(alignment: .leading, spacing: 8) {
             Text("Available API credit").fontWeight(.semibold)
-            Text(credit.text("source") == "safari_billing" ? "Safari · automatic" : "Manual")
-                .foregroundStyle(credit.text("source") == "safari_billing" ? .green : .purple)
+            Text(credit.text("source") == "in_app_browser" ? "In-app · automatic" : credit.text("source") == "safari_billing" ? "Safari · automatic" : "Manual")
+                .foregroundStyle(credit.text("source") != "manual" ? .green : .purple)
             if credit.number("balance") != nil {
                 Text("Last observed: \(dateText(credit.text("observed_at")))")
                 if credit.text("data_status") != "current" {
@@ -102,8 +102,8 @@ struct AllowanceCard: View {
                 }
             }
             Text(sync.flag("enabled")
-                 ? "Checks Safari’s signed-in billing page every 5 minutes. Keep that tab open."
-                 : "Automatic checks are off. Connect Safari to refresh this balance.")
+                 ? (sync.text("browser") == "in_app" ? "Checks the in-app billing session every 5 minutes. Its window can stay closed." : "Checks Safari’s signed-in billing page every 5 minutes. Keep that tab open.")
+                 : "Automatic checks are off. Connect an account browser to refresh this balance.")
             if !sync.text("error").isEmpty {
                 Text(sync.text("error")).foregroundStyle(.orange).textSelection(.enabled)
             }
@@ -133,9 +133,6 @@ struct AllowanceCard: View {
             if card.text("id") == "claude" && card.object("account").isEmpty {
                 Button("Add Claude account…") { showClaude = true }
             }
-            if card.text("id").hasPrefix("jetbrains:") {
-                IDEAssignmentsView(licenceID: card.text("licence_id"), assignment: card.object("ide_assignments"), usage: card.object("ide_usage"))
-            }
             DisclosureGroup("Details") {
                 VStack(alignment: .leading, spacing: 8) {
                     if isAPISpending {
@@ -145,13 +142,17 @@ struct AllowanceCard: View {
                     if !card.object("credit_warning").isEmpty {
                         CreditWarningView(warning: card.object("credit_warning"))
                     }
+                    if card.text("id").hasPrefix("jetbrains:") {
+                        IDEAssignmentsView(licenceID: card.text("licence_id"), assignment: card.object("ide_assignments"), usage: card.object("ide_usage"))
+                        IDEProfileDetails(usage: card.object("ide_usage"))
+                    }
                     Text("Updated: \(card.text("last_updated").isEmpty ? "Never" : dateText(card.text("last_updated")))")
                         .textSelection(.enabled)
                     ForEach(Array(detailLines.enumerated()), id: \.offset) { _, detail in
                         Text(detail).textSelection(.enabled)
                     }
                     ForEach(Array(card.records("windows").enumerated()), id: \.offset) { _, window in
-                        Text("\(window.text("label")) resets \(dateText(window.text("resets_at")))")
+                        Text(window.flag("not_started") ? "\(window.text("label")) starts with your first message" : "\(window.text("label")) resets \(dateText(window.text("resets_at")))")
                     }
                     if !card.text("error").isEmpty {
                         Text(card.text("error")).foregroundStyle(.orange)
@@ -162,6 +163,7 @@ struct AllowanceCard: View {
                         apiCreditDetails
                     }
                     if card.text("id") == "claude" {
+                        Text(card.object("sync").flag("enabled") ? (card.object("sync").text("browser") == "in_app" ? "Automatic in-app checks · every five minutes" : "Automatic Safari checks · every five minutes") : "Automatic checks are off · manual entry available")
                         Button("Configure Claude account…") { showClaude = true }
                         Link("Open Claude usage…", destination: claudeUsageURL)
                     }
@@ -174,7 +176,7 @@ struct AllowanceCard: View {
                 APICreditForm(credit: card.object("available_credit"), sync: card.object("credit_sync"))
             }
             .sheet(isPresented: $showClaude) {
-                ClaudeAccountForm(account: card.object("account"))
+                ClaudeAccountForm(account: card.object("account"), sync: card.object("sync"), manualAccount: card.object("manual_account"))
             }
     }
 }
@@ -185,6 +187,7 @@ struct APICreditForm: View {
     var credit: Record
     var sync: Record
     @State private var automatic = true
+    @State private var browser = "in_app"
     @State private var organization = ""
     @State private var balance = ""
     @State private var observedAt = Date()
@@ -205,7 +208,7 @@ struct APICreditForm: View {
                     _ = try await model.request("/v1/openai/credit-balance", method: "DELETE")
                 } else if automatic {
                     _ = try await model.request("/v1/openai/credit-sync", method: "PUT", body: [
-                        "enabled": true, "organization": organization.trimmingCharacters(in: .whitespacesAndNewlines)
+                        "enabled": true, "organization": organization.trimmingCharacters(in: .whitespacesAndNewlines), "browser": browser
                     ])
                     _ = try await model.request("/v1/overview/refresh", method: "POST")
                 } else if let amount {
@@ -222,19 +225,28 @@ struct APICreditForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Available OpenAI API credit").font(.title2.bold())
-            Text("Open the billing overview in Safari and select the organization matching this monitor’s OpenAI key. Automatic checks read only the labelled API credit balance and organization; no purchases are made.")
+            Text("Sign in to billing and select the organization matching this monitor’s OpenAI key. Automatic checks read only the labelled API credit balance and organization; no purchases are made.")
             Link("Review OpenAI billing…", destination: openAIBillingURL)
             Form {
-                Toggle("Update automatically from Safari", isOn: $automatic)
+                Toggle("Update automatically", isOn: $automatic)
                 if automatic {
+                    Picker("Browser", selection: $browser) {
+                        Text("In-app browser").tag("in_app")
+                        Text("Safari").tag("safari")
+                    }
                     TextField("OpenAI organization name", text: $organization)
+                    if browser == "in_app" {
+                        Button("Open in-app billing browser…") {
+                            Task { do { _ = try await model.request("/v1/browser/open", method: "POST", body: ["provider": "openai"]) } catch { failure = error.localizedDescription } }
+                        }
+                    }
                 } else {
                     TextField("Available credit (US$)", text: $balance)
                     DatePicker("Observed at", selection: $observedAt, in: ...Date())
                 }
             }
             Text(automatic
-                 ? "Safari must allow JavaScript from Apple Events (Develop menu), and macOS must allow this monitor to control Safari (Privacy & Security → Automation). This lets the monitor read the billing tab. Keep one signed-in billing overview tab open. The previous balance stays visible if a check fails."
+                 ? (browser == "in_app" ? "Sign in once in the in-app browser, then close its window. Background checks continue without Safari. Safari sessions are not copied; select the correct organization after signing in." : "Safari must allow JavaScript from Apple Events and macOS Automation access. Keep one signed-in billing overview tab open. The previous balance stays visible if a check fails.")
                  : "Saving a manual balance turns automatic checks off. Manual observations become stale after 48 hours; automatic readings after 10 minutes or a failed check.")
                 .font(.caption).foregroundStyle(.secondary)
             if let failure { Text(failure).foregroundStyle(.red) }
@@ -251,6 +263,7 @@ struct APICreditForm: View {
         }.padding(26).frame(width: 560)
             .onAppear {
                 automatic = sync.flag("enabled") || credit.number("balance") == nil
+                browser = sync.text("organization").isEmpty ? "in_app" : (sync.text("browser").isEmpty ? "safari" : sync.text("browser"))
                 organization = sync.text("organization")
                 balance = credit.number("balance").map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
                 let formatter = ISO8601DateFormatter()

@@ -11,7 +11,8 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .claude import ClaudeAccount
+from .claude import ClaudeAccount, ClaudeSyncSettings
+from .collectors.in_app_browser import BrowserOpen, browser_request
 from .collectors.openai_costs import CollectorError, collect_costs
 from .collectors.openai_credit import APICreditBalance, CreditSyncSettings
 from .config import Settings
@@ -97,6 +98,16 @@ def create_app(
 
     protected = [Depends(authorize)]
 
+    @app.post("/v1/browser/open", dependencies=protected)
+    async def open_account_browser(value: BrowserOpen):
+        try:
+            await browser_request(
+                config.browser_bridge_directory, value.provider, "open", timeout=10
+            )
+        except CollectorError as error:
+            raise HTTPException(503, str(error)) from None
+        return {"status": "opened"}
+
     @app.get("/v1/claude/account", dependencies=protected)
     def claude_account():
         return overview.store.claude_account()
@@ -105,11 +116,23 @@ def create_app(
     def save_claude_account(value: ClaudeAccount):
         if value.observed_at > monitor.clock().astimezone(UTC):
             raise HTTPException(422, "Observation time cannot be in the future.")
+        sync = overview.store.claude_sync_settings()
+        overview.store.save_claude_sync_settings(sync.model_copy(update={"enabled": False}))
         return overview.store.save_claude_account(value)
 
     @app.delete("/v1/claude/account", status_code=204, dependencies=protected)
     def clear_claude_account():
+        sync = overview.store.claude_sync_settings()
+        overview.store.save_claude_sync_settings(sync.model_copy(update={"enabled": False}))
         overview.store.clear_claude_account()
+
+    @app.get("/v1/claude/sync", dependencies=protected)
+    def claude_sync():
+        return overview.store.claude_sync_settings()
+
+    @app.put("/v1/claude/sync", dependencies=protected)
+    def save_claude_sync(value: ClaudeSyncSettings):
+        return overview.store.save_claude_sync_settings(value)
 
     @app.get("/v1/overview", dependencies=protected)
     def usage_overview():
@@ -238,7 +261,9 @@ def create_app(
     def save_api_credit_sync_settings(value: CreditSyncSettings) -> CreditSyncSettings:
         value.organization = value.organization.strip()
         if value.enabled and not value.organization:
-            raise HTTPException(422, "Enter the OpenAI organization shown in Safari.")
+            raise HTTPException(
+                422, "Enter the OpenAI organization shown in the connected browser."
+            )
         return overview.store.save_credit_sync_settings(monitor.scope, value)
 
     @app.get("/v1/alerts", dependencies=protected)

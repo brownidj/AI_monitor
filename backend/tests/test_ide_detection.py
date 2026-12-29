@@ -1,3 +1,6 @@
+import json
+import plistlib
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +16,30 @@ from app.models import JetBrainsLicence
 from app.storage import Store
 
 SECOND = "ETD75UI5I8"
+
+
+def installed_app(root, profile_name="PyCharm2026.3", version=None, bundle_name=None):
+    version = version or re.search(r"\d.*", profile_name)[0]
+    bundle = root / (bundle_name or profile_name + ".app")
+    resources = bundle / "Contents/Resources"
+    resources.mkdir(parents=True, exist_ok=True)
+    (bundle / "Contents/Info.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "CFBundleIdentifier": "com.jetbrains.fixture",
+                "CFBundleShortVersionString": version,
+            }
+        )
+    )
+    (resources / "product-info.json").write_text(
+        json.dumps(
+            {
+                "dataDirectoryName": profile_name,
+                "version": version,
+            }
+        )
+    )
+    return bundle
 
 
 def profile(root, name="PyCharm2026.3", identity=FIRST, components=None):
@@ -137,6 +164,8 @@ def test_scan_skips_links_and_unrelated_directories(tmp_path):
 
 def test_detection_moves_between_licences_and_manual_fallback_survives(tmp_path):
     config = settings(tmp_path)
+    for name in ["PyCharm2026.3", "CLion2026.2", "WebStorm2026.3", "CLion2026.3"]:
+        installed_app(config.jetbrains_application_roots[0], name)
     root = config.jetbrains_settings_root
     path = profile(root, identity=SECOND)
     profile(root, "CLion2026.2", SECOND)
@@ -147,7 +176,7 @@ def test_detection_moves_between_licences_and_manual_fallback_survives(tmp_path)
         first = cards(client)[FIRST]["ide_usage"]
         second = summaries(client)[SECOND]["ide_usage"]
         assert first["detected_ides"] == []
-        assert first["manual_ides"] == ["WebStorm", "CLion 2026.3"]
+        assert first["manual_ides"] == ["WebStorm 2026.3", "CLion 2026.3"]
         assert first["overridden_manual_ides"] == ["PyCharm"]
         assert second["detected_ides"] == ["CLion 2026.2", "PyCharm 2026.3"]
         assert cards(client)[FIRST]["ide_assignments"] == saved
@@ -158,12 +187,13 @@ def test_detection_moves_between_licences_and_manual_fallback_survives(tmp_path)
         path.write_text("<invalid")
         fallback = cards(client)[FIRST]["ide_usage"]
         assert fallback["detected_ides"] == []
-        assert fallback["manual_ides"] == manual["ides"]
+        assert fallback["manual_ides"] == ["PyCharm 2026.3", "WebStorm 2026.3", "CLion 2026.3"]
         assert cards(client)[FIRST]["ide_assignments"] == saved
 
 
 def test_unmonitored_selection_does_not_create_cards_or_reuse_stale_manual_assignment(tmp_path):
     config = settings(tmp_path)
+    installed_app(config.jetbrains_application_roots[0])
     profile(config.jetbrains_settings_root, identity="UNMONITORED")
     with TestClient(create_app(config, clock=lambda: NOW)) as client:
         client.put(PATH, headers=HEADERS, json=ASSIGNMENT | {"ides": ["PyCharm"]})
@@ -178,6 +208,7 @@ def test_unmonitored_selection_does_not_create_cards_or_reuse_stale_manual_assig
 
 def test_clearing_manual_fallback_never_clears_detected_settings(tmp_path):
     config = settings(tmp_path)
+    installed_app(config.jetbrains_application_roots[0])
     profile(config.jetbrains_settings_root)
     with TestClient(create_app(config, clock=lambda: NOW)) as client:
         client.put(PATH, headers=HEADERS, json=ASSIGNMENT | {"ides": []})

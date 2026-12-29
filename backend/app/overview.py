@@ -12,12 +12,19 @@ from typing import Literal
 import httpx
 from pydantic import Field, model_validator
 
-from .claude import ClaudeAccount, claude_card
+from .claude import ClaudeAccount, ClaudeSyncSettings, claude_card
+from .collectors.claude_usage import collect_claude, parse_usage
 from .collectors.codex_usage import CodexUsage, collect_codex
+from .collectors.in_app_browser import browser_request
 from .collectors.jetbrains_ide_settings import ide_usage, scan_ide_settings
 from .collectors.jetbrains_usage import collect_central
 from .collectors.openai_costs import CollectorError
-from .collectors.openai_credit import APICreditBalance, CreditSyncSettings, collect_credit
+from .collectors.openai_credit import (
+    APICreditBalance,
+    CreditSyncSettings,
+    collect_credit,
+    parse_balance,
+)
 from .collectors.openai_usage import DailyUsage, collect_usage
 from .jetbrains import IDEAssignments, credit_warning, licence_summaries
 from .models import Model
@@ -95,6 +102,10 @@ class UsageStore:
                 "(id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)"
             )
             connection.execute(
+                "CREATE TABLE IF NOT EXISTS claude_sync "
+                "(id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL)"
+            )
+            connection.execute(
                 "CREATE TABLE IF NOT EXISTS jetbrains_ide_assignments "
                 "(licence_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
@@ -123,6 +134,20 @@ class UsageStore:
         with closing(sqlite3.connect(self.path)) as connection:
             row = connection.execute("SELECT payload FROM claude_account WHERE id=1").fetchone()
         return ClaudeAccount.model_validate_json(row[0]) if row else None
+
+    def claude_sync_settings(self):
+        with closing(sqlite3.connect(self.path)) as connection:
+            row = connection.execute("SELECT payload FROM claude_sync WHERE id=1").fetchone()
+        return ClaudeSyncSettings.model_validate_json(row[0]) if row else ClaudeSyncSettings()
+
+    def save_claude_sync_settings(self, value: ClaudeSyncSettings):
+        with closing(sqlite3.connect(self.path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO claude_sync VALUES (1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                (value.model_dump_json(),),
+            )
+        return value
 
     def save_claude_account(self, value: ClaudeAccount):
         with closing(sqlite3.connect(self.path)) as connection, connection:
@@ -394,7 +419,7 @@ class OverviewService:
                 ):
                     return
                 try:
-                    async with asyncio.timeout(100 if provider == "jetbrains" else 45):
+                    async with asyncio.timeout(100 if provider == "jetbrains" else 55):
                         payload = await collector(now)
                     self.store.save(provider, scope, now, payload=payload)
                 except asyncio.CancelledError:
@@ -422,9 +447,28 @@ class OverviewService:
             async def codex(now):
                 return await self.codex_probe()
 
+            claude_settings = self.store.claude_sync_settings()
+
+            async def claude(now):
+                if claude_settings.browser == "in_app":
+                    payload = await browser_request(self.config.browser_bridge_directory, "claude")
+                    return parse_usage(
+                        payload, claude_settings.account, self.monitor.clock().astimezone(UTC)
+                    )
+                return await collect_claude(claude_settings.account, now)
+
             async def credit(now):
                 settings = self.store.credit_sync_settings(self.monitor.scope)
-                value = await collect_credit(settings.organization, now)
+                if settings.browser == "in_app":
+                    payload = await browser_request(self.config.browser_bridge_directory, "openai")
+                    value = parse_balance(
+                        payload,
+                        settings.organization,
+                        self.monitor.clock().astimezone(UTC),
+                        source="in_app_browser",
+                    )
+                else:
+                    value = await collect_credit(settings.organization, now)
                 # Disabling sync or saving a manual correction during the browser
                 # read must prevent that in-flight read from overwriting it.
                 if settings.enabled and settings == self.store.credit_sync_settings(
@@ -452,6 +496,8 @@ class OverviewService:
                 polls.append(poll("jetbrains", "central_cli", central))
             if self.store.credit_sync_settings(self.monitor.scope).enabled:
                 polls.append(poll("openai_credit", self.monitor.scope, credit))
+            if claude_settings.enabled:
+                polls.append(poll("claude", claude_settings.observation_scope, claude))
             await asyncio.gather(*polls)
             # Evaluate new quota readings immediately, including manual refreshes.
             await self.monitor.check_jetbrains()
@@ -472,6 +518,7 @@ class OverviewService:
             self.config.jetbrains_settings_root,
             {summary["licence_id"] for summary in summaries},
             self.monitor.clock().astimezone(UTC),
+            application_roots=self.config.jetbrains_application_roots,
         )
         for summary in summaries:
             manual = assignments.get(summary["licence_id"])
@@ -491,6 +538,43 @@ class OverviewService:
                 )
             summary["credit_warning"] = credit_warning(summary)
         return summaries
+
+    def claude_summary(self, now):
+        manual = self.store.claude_account()
+        settings = self.store.claude_sync_settings()
+        observation = self.store.observation("claude", settings.observation_scope)
+        automatic = (
+            ClaudeAccount.model_validate_json(observation["payload"])
+            if observation["payload"]
+            else None
+        )
+        card = claude_card(manual, now)
+        fallback = False
+        if settings.enabled:
+            live = claude_card(automatic, now, automatic=True, browser=settings.browser)
+            if observation["error"] and live["data_status"] == "current":
+                live["data_status"] = "stale"
+            same_account = manual and manual.account.casefold() == settings.account.casefold()
+            if live["data_status"] == "current":
+                card = live
+            elif same_account and card["data_status"] == "current":
+                fallback = True
+                card["details"].append(
+                    "Automatic check unavailable; showing the saved manual fallback."
+                )
+            else:
+                card = live
+        card["manual_fallback"] = fallback
+        card["manual_account"] = manual.model_dump(mode="json") if manual else None
+        card["sync"] = settings.model_dump() | {
+            "last_attempt": observation["last_attempt"],
+            "last_success": observation["last_success"],
+            "error": observation["error"] if settings.enabled else None,
+        }
+        card["error"] = observation["error"] if settings.enabled else None
+        if settings.enabled:
+            card["details"].append("Browser account matching uses the configured display name.")
+        return card
 
     async def serve(self):
         while True:
@@ -533,9 +617,15 @@ class OverviewService:
                 else "stale"
                 if (
                     (
-                        credit.source == "safari_billing"
+                        credit.source in ("safari_billing", "in_app_browser")
                         and (
                             not credit_sync.enabled
+                            or credit.source
+                            != (
+                                "in_app_browser"
+                                if credit_sync.browser == "in_app"
+                                else "safari_billing"
+                            )
                             or credit_observation["error"]
                             or now - credit.observed_at > timedelta(minutes=10)
                         )
@@ -679,7 +769,7 @@ class OverviewService:
         free = pool_cards(self.store.settings(scope), self.store.observation("openai", scope), now)
         # Preserve the old pool's settings and usage without presenting it as an account option.
         free = [card for card in free if card["id"] != "free_small"]
-        cards = [api, *free, claude_card(self.store.claude_account(), now), codex, *jetbrains_cards]
+        cards = [api, *free, self.claude_summary(now), codex, *jetbrains_cards]
         return {
             "generated_at": now.isoformat(),
             "refresh_minutes": 5,
